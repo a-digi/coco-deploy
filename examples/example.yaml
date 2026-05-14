@@ -1,0 +1,65 @@
+# coco-deploy example configuration
+#
+# This file shows a complete deploy.yaml for a typical Go web service
+# deployed over SSH using the Capistrano layout (atomic symlink swap
+# with instant rollback).
+#
+# Usage:
+#   deploy deploy --config deploy.yaml
+#   deploy status  --config deploy.yaml
+#   deploy rollback --config deploy.yaml
+#   deploy validate --config deploy.yaml
+
+engine: ssh
+
+ssh:
+  host: app.example.com
+  user: deploy
+  key_file: ~/.ssh/id_ed25519
+  target_dir: /opt/myapp
+  keep_releases: 5
+  layout: capistrano   # default; use "flat" for simple overwrite deploys
+
+release:
+  name: myapp
+  version: "1.0.0"
+
+artifacts:
+  - name: server-binary
+    type: binary
+    source: ./bin/myapp
+    target: bin/myapp
+    mode: "0755"
+
+  - name: frontend-bundle
+    type: directory
+    source: ./dist
+    target: web
+
+processes:
+  - name: myapp.service
+    restart: stop-start
+
+env:
+  APP_ENV: production
+  DATABASE_URL: env:DATABASE_URL           # read from operator shell
+  SECRET_KEY:   file:./secrets/secret.key  # read from local file
+  PUBLIC_URL:   literal:https://app.example.com
+
+health_check:
+  url: https://app.example.com/healthz
+  expect_status: 200
+  timeout: 60s
+  interval: 2s
+
+hooks:
+  pre_deploy:
+    - make build
+  post_deploy:
+    - echo "Deploy complete"
+
+remote_hooks:
+  pre_deploy:
+    - systemctl stop myapp.service || true
+  post_deploy:
+    - systemctl status myapp.service
