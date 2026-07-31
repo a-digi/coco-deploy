@@ -241,6 +241,126 @@ func TestEnsure_ReadFileErrorOtherThanNotExist_Propagates(t *testing.T) {
 	}
 }
 
+func TestEnsure_UnmanagedBlockAlreadyPresentAndIdentical_IsANoOp(t *testing.T) {
+	// Mirrors the real production incident: coco-iam-api.t-digi.com
+	// was already hand-configured on the host, never sentinel-wrapped
+	// — Ensure must recognize it as already-correct and do nothing at
+	// all, not append a duplicate that breaks `caddy validate`.
+	spec := testSpec()
+	existing := "unrelated.example.com { }\n\n" + spec.Block + "\n"
+	tr := newFakeTransport(map[string]string{spec.RemotePath: existing})
+	m := &Manager{Now: fixedNow}
+
+	if err := m.Ensure(context.Background(), tr, spec); err != nil {
+		t.Fatalf("Ensure() error = %v, want nil", err)
+	}
+
+	calls := tr.callsCopy()
+	if len(calls) != 1 || calls[0] != "ReadFile:"+spec.RemotePath {
+		t.Fatalf("calls = %v, want exactly one ReadFile and nothing else (no write, no validate, no reload)", calls)
+	}
+
+	final, _ := tr.fileContent(spec.RemotePath)
+	if final != existing {
+		t.Fatalf("file content changed = %q, want it byte-for-byte unchanged: %q", final, existing)
+	}
+	if Detect(final, spec.BlockID) {
+		t.Fatal("an already-correct unmanaged block should not be wrapped in a sentinel just for being confirmed correct")
+	}
+}
+
+func TestEnsure_UnmanagedBlockPresentButChanged_UpdatesInPlace(t *testing.T) {
+	spec := testSpec() // address: coco-iam.example.com, wants localhost:2026
+	oldBlock := "coco-iam.example.com {\n  reverse_proxy localhost:8080\n}"
+	original := "before.example.com { }\n\n" + oldBlock + "\n\nafter.example.com { }\n"
+	tr := newFakeTransport(map[string]string{spec.RemotePath: original})
+	m := &Manager{Now: fixedNow}
+
+	if err := m.Ensure(context.Background(), tr, spec); err != nil {
+		t.Fatalf("Ensure() error = %v, want nil", err)
+	}
+
+	final, _ := tr.fileContent(spec.RemotePath)
+	if strings.Contains(final, "8080") {
+		t.Fatalf("final content still has the old port: %q", final)
+	}
+	if !strings.Contains(final, "2026") {
+		t.Fatalf("final content missing the new port: %q", final)
+	}
+	if !Detect(final, spec.BlockID) {
+		t.Fatalf("updated block should now be sentinel-wrapped: %q", final)
+	}
+	if !strings.Contains(final, "before.example.com { }") || !strings.Contains(final, "after.example.com { }") {
+		t.Fatalf("update disturbed unrelated surrounding content: %q", final)
+	}
+
+	backupPath := "/etc/caddy/Caddyfile.bak.1234567890"
+	backup, ok := tr.fileContent(backupPath)
+	if !ok || backup != original {
+		t.Fatalf("expected a backup at %s matching the original content, got ok=%v backup=%q", backupPath, ok, backup)
+	}
+
+	calls := tr.callsCopy()
+	wantOrder := []string{
+		"ReadFile:" + spec.RemotePath,
+		"WriteFile:" + backupPath,
+		"WriteFile:" + spec.RemotePath,
+		"Run:caddy validate --config '" + spec.RemotePath + "'",
+		"Run:systemctl reload caddy",
+	}
+	if len(calls) != len(wantOrder) {
+		t.Fatalf("calls = %v, want exactly %v", calls, wantOrder)
+	}
+	for i, want := range wantOrder {
+		if calls[i] != want {
+			t.Fatalf("calls[%d] = %q, want %q (full transcript: %v)", i, calls[i], want, calls)
+		}
+	}
+}
+
+func TestEnsure_ManagedBlockPresentButChanged_UpdatesInPlace(t *testing.T) {
+	oldSpec := testSpec()
+	oldSpec.Block = "coco-iam.example.com {\n  reverse_proxy localhost:8080\n}"
+	original := "before.example.com { }\n\n" + Wrap(oldSpec.BlockID, oldSpec.Block) + "\nafter.example.com { }\n"
+	tr := newFakeTransport(map[string]string{oldSpec.RemotePath: original})
+	m := &Manager{Now: fixedNow}
+
+	newSpec := testSpec() // same block_id, Block now wants localhost:2026
+	if err := m.Ensure(context.Background(), tr, newSpec); err != nil {
+		t.Fatalf("Ensure() error = %v, want nil", err)
+	}
+
+	final, _ := tr.fileContent(newSpec.RemotePath)
+	if strings.Contains(final, "8080") {
+		t.Fatalf("final content still has the old port: %q", final)
+	}
+	if !Detect(final, newSpec.BlockID) {
+		t.Fatalf("updated block should remain sentinel-wrapped: %q", final)
+	}
+	if !strings.Contains(final, "before.example.com { }") || !strings.Contains(final, "after.example.com { }") {
+		t.Fatalf("update disturbed unrelated surrounding content: %q", final)
+	}
+}
+
+func TestEnsure_ValidateFailureOnRawBlockUpdate_RestoresOriginal(t *testing.T) {
+	spec := testSpec()
+	oldBlock := "coco-iam.example.com {\n  reverse_proxy localhost:8080\n}"
+	original := "before.example.com { }\n\n" + oldBlock + "\n"
+	tr := newFakeTransport(map[string]string{spec.RemotePath: original})
+	tr.FailRunSubstring = "caddy validate"
+	tr.FailRun = errors.New("invalid Caddyfile syntax")
+	m := &Manager{Now: fixedNow}
+
+	if err := m.Ensure(context.Background(), tr, spec); err == nil {
+		t.Fatal("Ensure() error = nil, want an error when validate fails")
+	}
+
+	final, _ := tr.fileContent(spec.RemotePath)
+	if final != original {
+		t.Fatalf("file content after a failed validate = %q, want it restored to the original %q", final, original)
+	}
+}
+
 func TestEnsure_InvalidSpec_ReturnsErrorWithoutTouchingTransport(t *testing.T) {
 	tr := newFakeTransport(nil)
 	m := &Manager{Now: fixedNow}

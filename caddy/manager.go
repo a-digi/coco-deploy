@@ -9,9 +9,14 @@ import (
 	"time"
 )
 
-// Manager ensures a Spec's block is present in a remote Caddy config
-// file exactly once — insert-once, never reconciled, per
-// plan/coco-deploy-caddy-driver/plan.md's "Explicit tradeoff" section.
+// Manager ensures a Spec's block is present and up to date in a
+// remote Caddy config file — see Reconcile for the exact detection
+// and update rules. Supersedes the earlier insert-once-never-
+// reconciled design (plan/coco-deploy-caddy-driver/plan.md's
+// original "Explicit tradeoff" section) after a real production
+// deploy showed the site was already hand-configured on the host,
+// unwrapped, and the naive sentinel-only check couldn't recognize
+// that as "already there."
 type Manager struct {
 	// Now returns the current time, used only for the backup file's
 	// timestamp suffix. Overridable in tests so assertions don't
@@ -26,12 +31,15 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-// Ensure fetches spec.RemotePath's current contents via t. If
-// spec.BlockID's managed block is already present, Ensure returns nil
-// immediately — no write, no validate, no reload. Otherwise it:
+// Ensure fetches spec.RemotePath's current contents via t and calls
+// Reconcile to decide what (if anything) needs to change. If nothing
+// changed — spec's block is already present, whether sentinel-wrapped
+// or as a pre-existing unmanaged block, and its content already
+// matches spec.Block — Ensure returns nil immediately: no write, no
+// validate, no reload. Otherwise it:
 //  1. backs up the current contents (skipped if the file is missing
 //     or empty — nothing to back up),
-//  2. appends the sentinel-wrapped block and writes the result back,
+//  2. writes Reconcile's merged content back,
 //  3. runs `caddy validate` against the new file — on failure,
 //     restores the backup and returns an error without reloading,
 //  4. runs spec.ReloadCommand.
@@ -50,7 +58,8 @@ func (m *Manager) Ensure(ctx context.Context, t Transport, spec Spec) error {
 	}
 	content := string(current)
 
-	if Detect(content, spec.BlockID) {
+	merged, changed := Reconcile(content, spec)
+	if !changed {
 		return nil
 	}
 
@@ -61,7 +70,6 @@ func (m *Manager) Ensure(ctx context.Context, t Transport, spec Spec) error {
 		}
 	}
 
-	merged := Append(content, spec.BlockID, spec.Block)
 	if err := t.WriteFile(ctx, spec.RemotePath, []byte(merged), 0o644); err != nil {
 		return fmt.Errorf("caddy: write %s: %w", spec.RemotePath, err)
 	}

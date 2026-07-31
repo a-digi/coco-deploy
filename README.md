@@ -198,16 +198,25 @@ caddy:
     reload_command: "systemctl reload caddy"   # optional; this is the default
 ```
 
-For each entry, `Ensure` fetches the remote file (a missing file is treated as empty, not an error),
-and checks for a `# >>> coco-deploy:<block_id> BEGIN ... END` sentinel comment already wrapping that
-`block_id`:
+For each entry, `Ensure` fetches the remote file (a missing file is treated as empty, not an error)
+and reconciles `block` against it:
 
-- **Present** → returns immediately. The block is **never diffed or updated** — this is insert-once,
-  not reconcile-on-change. If you edit `block` later, the old content stays on the host until someone
-  removes the sentinel lines by hand.
-- **Absent** → takes a timestamped backup (`<remote_path>.bak.<unix-ts>`), appends the sentinel-wrapped
-  block to the file, runs `caddy validate --config <remote_path>`, and only on success runs
-  `reload_command`. A validate failure restores the backup and returns an error without reloading.
+1. **A previously-managed block** — a `# >>> coco-deploy:<block_id> BEGIN ... END` sentinel comment
+   already wrapping this `block_id`. If its content differs from `block`, it's replaced in place
+   (still sentinel-wrapped). If identical, nothing happens.
+2. **An unmanaged block for the same site** — an existing, hand-configured `<address> {...}` block
+   (matched on the site address, the text before `block`'s first `{`) that coco-deploy never wrote.
+   If its content differs from `block`, it's replaced in place and becomes sentinel-wrapped from then
+   on. If it's already identical, it's left **completely untouched — not even wrapped** — this is the
+   "if it's already there, don't touch it" case, and it's what production actually looked like the
+   first time this ran: the site was already hand-configured, so a naive sentinel-only check couldn't
+   recognize it and tried to append a duplicate, which `caddy validate` correctly rejected.
+3. **Neither exists** — the block is appended at the end, sentinel-wrapped.
+
+Whenever a write does happen: `Ensure` takes a timestamped backup (`<remote_path>.bak.<unix-ts>`)
+first, writes the reconciled content, runs `caddy validate --config <remote_path>`, and only on
+success runs `reload_command`. A validate failure restores the backup and returns an error without
+reloading.
 
 This is not a new `engine.Engine` — it's an independent phase that runs after `HealthCheck` succeeds,
 composing with whichever engine is active. An engine opts in by implementing:
