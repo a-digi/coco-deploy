@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a-digi/coco-deploy/caddy"
 	"github.com/a-digi/coco-deploy/engine"
 )
 
@@ -19,7 +20,7 @@ import (
 type Engine struct {
 	cfg         *Config
 	paths       paths
-	client      *client
+	client      *Client
 	prevRelease string
 }
 
@@ -37,12 +38,26 @@ func (e *Engine) ensureClient(ctx context.Context) error {
 	if e.client != nil {
 		return nil
 	}
-	c, err := dial(ctx, e.cfg)
+	c, err := Dial(ctx, e.cfg)
 	if err != nil {
 		return err
 	}
 	e.client = c
 	return nil
+}
+
+// CaddyTransport implements the runner's optional Caddy-management
+// capability by handing back the same live *Client the deploy itself
+// is already using — no second connection, no re-parsing the ssh:
+// config block independently. Returns an error if called before
+// Preflight has established a connection (the normal runner lifecycle
+// always calls this after Preflight/UploadArtifacts/StartProcesses/
+// HealthCheck have already run, so e.client is expected to be set).
+func (e *Engine) CaddyTransport() (caddy.Transport, error) {
+	if e.client == nil {
+		return nil, fmt.Errorf("ssh: engine not connected yet (CaddyTransport called before Preflight)")
+	}
+	return e.client, nil
 }
 
 func (e *Engine) Close() error {

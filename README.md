@@ -77,10 +77,12 @@ See [`examples/example.yaml`](examples/example.yaml) for a fully annotated confi
 
 ```
 pre_deploy hooks  →  Preflight  →  UploadArtifacts  →  RenderEnv
-    →  StartProcesses  →  HealthCheck  →  post_deploy hooks
+    →  StartProcesses  →  HealthCheck  →  caddy:  →  post_deploy hooks
 ```
 
-On any failure after Preflight the engine's `Rollback` is called automatically (disable with `--no-rollback`).
+On any failure up through `HealthCheck` the engine's `Rollback` is called automatically (disable with
+`--no-rollback`). A failure in the `caddy:` phase or in `post_deploy` hooks is reported but does
+**not** roll back — the release itself already passed its health check by that point.
 
 ## SSH engine
 
@@ -178,6 +180,47 @@ remote_hooks:
 | `config` | YAML parser; produces a `File` ready to `Build()` into a `Release` |
 | `secrets` | `literal:` / `env:` / `file:` secret resolver |
 | `enginetest` | In-memory mock engine for use in tests |
+| `caddy` | Optional Caddy Server config-attachment driver (see below) |
+
+## Caddy Server config attachment
+
+`caddy:` lets a deploy attach one or more site blocks to a remote Caddyfile, without ever touching
+config that's already there:
+
+```yaml
+caddy:
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: myapp                   # sentinel identity — stable across deploys
+    block: |
+      myapp.example.com {
+        reverse_proxy localhost:8080
+      }
+    reload_command: "systemctl reload caddy"   # optional; this is the default
+```
+
+For each entry, `Ensure` fetches the remote file (a missing file is treated as empty, not an error),
+and checks for a `# >>> coco-deploy:<block_id> BEGIN ... END` sentinel comment already wrapping that
+`block_id`:
+
+- **Present** → returns immediately. The block is **never diffed or updated** — this is insert-once,
+  not reconcile-on-change. If you edit `block` later, the old content stays on the host until someone
+  removes the sentinel lines by hand.
+- **Absent** → takes a timestamped backup (`<remote_path>.bak.<unix-ts>`), appends the sentinel-wrapped
+  block to the file, runs `caddy validate --config <remote_path>`, and only on success runs
+  `reload_command`. A validate failure restores the backup and returns an error without reloading.
+
+This is not a new `engine.Engine` — it's an independent phase that runs after `HealthCheck` succeeds,
+composing with whichever engine is active. An engine opts in by implementing:
+
+```go
+type caddyTransportProvider interface {
+    CaddyTransport() (caddy.Transport, error)
+}
+```
+
+The SSH engine implements this by handing back its own already-open connection (no second SSH
+handshake). Declaring a `caddy:` block against an engine that doesn't implement this interface is a
+deploy-time error, not a silent no-op.
 
 ## Writing a custom engine
 

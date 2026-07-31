@@ -19,6 +19,8 @@ package engine
 import (
 	"context"
 	"io/fs"
+
+	"github.com/a-digi/coco-deploy/caddy"
 )
 
 // Release is the unit a single deploy invocation acts on. The
@@ -35,6 +37,10 @@ type Release struct {
 	Hooks        Hooks
 	RemoteHooks  RemoteHooks
 	HealthCheck  HealthCheck
+	// Caddy lists zero or more managed Caddy config blocks the
+	// runner ensures exist once the release is confirmed healthy —
+	// see the caddy package. Most releases have none.
+	Caddy []caddy.Spec
 }
 
 // Artifact is one immutable bag of bytes plus where + how it

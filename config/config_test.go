@@ -187,6 +187,71 @@ func TestBuild_ResolvesEnvAndArtifactPaths(t *testing.T) {
 	}
 }
 
+func TestLoad_AcceptsAndDefaultsCaddyBlock(t *testing.T) {
+	path := writeTemp(t, "deploy.yaml", validYAML+`
+caddy:
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: coco-iam
+    block: |
+      coco-iam.example.com {
+        reverse_proxy localhost:2026
+      }
+`)
+	f, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(f.Caddy) != 1 {
+		t.Fatalf("caddy: want 1 entry, got %d", len(f.Caddy))
+	}
+	if f.Caddy[0].RemotePath != "/etc/caddy/Caddyfile" || f.Caddy[0].BlockID != "coco-iam" {
+		t.Errorf("caddy[0]: %+v", f.Caddy[0])
+	}
+	if f.Caddy[0].ReloadCommand != "systemctl reload caddy" {
+		t.Errorf("caddy[0].ReloadCommand default not applied: %q", f.Caddy[0].ReloadCommand)
+	}
+}
+
+func TestLoad_OmittedCaddyBlockIsEmptyNotAnError(t *testing.T) {
+	path := writeTemp(t, "deploy.yaml", validYAML)
+	f, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(f.Caddy) != 0 {
+		t.Errorf("caddy: want 0 entries when the block is omitted, got %d", len(f.Caddy))
+	}
+}
+
+func TestLoad_RejectsInvalidCaddyEntry(t *testing.T) {
+	path := writeTemp(t, "deploy.yaml", validYAML+`
+caddy:
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: ""
+    block: "coco-iam.example.com { }"
+`)
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "caddy[0]") {
+		t.Fatalf("want a caddy[0]-qualified error, got %v", err)
+	}
+}
+
+func TestLoad_RejectsDuplicateCaddyBlockID(t *testing.T) {
+	path := writeTemp(t, "deploy.yaml", validYAML+`
+caddy:
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: coco-iam
+    block: "a { }"
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: coco-iam
+    block: "b { }"
+`)
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "duplicate caddy block_id") {
+		t.Fatalf("want a duplicate block_id error, got %v", err)
+	}
+}
+
 func TestParseOctalMode(t *testing.T) {
 	cases := []struct {
 		in   string

@@ -22,6 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/a-digi/coco-deploy/caddy"
 	"github.com/a-digi/coco-deploy/engine"
 	"github.com/a-digi/coco-deploy/secrets"
 )
@@ -37,7 +38,12 @@ type File struct {
 	HealthCheck HealthCheckSpec
 	Hooks       HooksSpec
 	RemoteHooks HooksSpec
-	BaseDir     string
+	// Caddy lists zero or more managed Caddy config blocks to ensure
+	// exist on a remote host — see the caddy package's own doc
+	// comment and plan/coco-deploy-caddy-driver/plan.md. Optional;
+	// most deploy.yaml files won't have one.
+	Caddy   []caddy.Spec
+	BaseDir string
 }
 
 // ReleaseSpec mirrors the YAML `release:` block.
@@ -123,6 +129,9 @@ func load(r io.Reader, baseDir string) (*File, error) {
 		return nil, err
 	}
 	if err := decodeChild(doc, "remote_hooks", &out.RemoteHooks); err != nil {
+		return nil, err
+	}
+	if err := decodeChild(doc, "caddy", &out.Caddy); err != nil {
 		return nil, err
 	}
 	out.EngineBlock = childNode(doc, out.EngineName)
@@ -216,6 +225,19 @@ func validate(f *File) error {
 			return fmt.Errorf("config: health_check.url must be http(s)")
 		}
 	}
+	seenCaddyBlockIDs := map[string]struct{}{}
+	for i := range f.Caddy {
+		// Validate takes a pointer receiver and defaults ReloadCommand
+		// in place — indexing f.Caddy directly (not ranging by value)
+		// so that default actually persists onto f.Caddy[i].
+		if err := f.Caddy[i].Validate(); err != nil {
+			return fmt.Errorf("config: caddy[%d]: %w", i, err)
+		}
+		if _, dup := seenCaddyBlockIDs[f.Caddy[i].BlockID]; dup {
+			return fmt.Errorf("config: duplicate caddy block_id %q", f.Caddy[i].BlockID)
+		}
+		seenCaddyBlockIDs[f.Caddy[i].BlockID] = struct{}{}
+	}
 	return nil
 }
 
@@ -246,6 +268,7 @@ func (f *File) Build(versionStamp string) (engine.Engine, engine.Release, error)
 			TimeoutMS:    parseDurationMSOrDefault(f.HealthCheck.Timeout, 60_000),
 			IntervalMS:   parseDurationMSOrDefault(f.HealthCheck.Interval, 2_000),
 		},
+		Caddy: append([]caddy.Spec{}, f.Caddy...),
 	}
 	for _, a := range f.Artifacts {
 		mode, err := parseOctalMode(a.Mode)

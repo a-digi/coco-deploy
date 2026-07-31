@@ -1,0 +1,103 @@
+package caddy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+// Manager ensures a Spec's block is present in a remote Caddy config
+// file exactly once — insert-once, never reconciled, per
+// plan/coco-deploy-caddy-driver/plan.md's "Explicit tradeoff" section.
+type Manager struct {
+	// Now returns the current time, used only for the backup file's
+	// timestamp suffix. Overridable in tests so assertions don't
+	// depend on wall-clock time; nil uses time.Now.
+	Now func() time.Time
+}
+
+func (m *Manager) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+// Ensure fetches spec.RemotePath's current contents via t. If
+// spec.BlockID's managed block is already present, Ensure returns nil
+// immediately — no write, no validate, no reload. Otherwise it:
+//  1. backs up the current contents (skipped if the file is missing
+//     or empty — nothing to back up),
+//  2. appends the sentinel-wrapped block and writes the result back,
+//  3. runs `caddy validate` against the new file — on failure,
+//     restores the backup and returns an error without reloading,
+//  4. runs spec.ReloadCommand.
+//
+// spec is validated (and defaulted) at the top of Ensure, so callers
+// that construct a Spec directly rather than through config decoding
+// don't need to remember to call Validate themselves first.
+func (m *Manager) Ensure(ctx context.Context, t Transport, spec Spec) error {
+	if err := spec.Validate(); err != nil {
+		return fmt.Errorf("caddy: invalid spec: %w", err)
+	}
+
+	current, err := t.ReadFile(ctx, spec.RemotePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("caddy: read %s: %w", spec.RemotePath, err)
+	}
+	content := string(current)
+
+	if Detect(content, spec.BlockID) {
+		return nil
+	}
+
+	if len(current) > 0 {
+		backupPath := fmt.Sprintf("%s.bak.%d", spec.RemotePath, m.now().Unix())
+		if err := t.WriteFile(ctx, backupPath, current, 0o644); err != nil {
+			return fmt.Errorf("caddy: backup %s to %s: %w", spec.RemotePath, backupPath, err)
+		}
+	}
+
+	merged := Append(content, spec.BlockID, spec.Block)
+	if err := t.WriteFile(ctx, spec.RemotePath, []byte(merged), 0o644); err != nil {
+		return fmt.Errorf("caddy: write %s: %w", spec.RemotePath, err)
+	}
+
+	validateCmd := fmt.Sprintf("caddy validate --config %s", shellQuote(spec.RemotePath))
+	if _, err := t.Run(ctx, validateCmd); err != nil {
+		if len(current) > 0 {
+			if restoreErr := t.WriteFile(ctx, spec.RemotePath, current, 0o644); restoreErr != nil {
+				return fmt.Errorf("caddy: validate %s failed (%v), AND restoring the previous content also failed: %w", spec.RemotePath, err, restoreErr)
+			}
+		}
+		return fmt.Errorf("caddy: validate %s: %w (previous content restored, not reloaded)", spec.RemotePath, err)
+	}
+
+	if _, err := t.Run(ctx, spec.ReloadCommand); err != nil {
+		return fmt.Errorf("caddy: reload via %q: %w", spec.ReloadCommand, err)
+	}
+
+	return nil
+}
+
+// shellQuote single-quotes s for safe embedding in a remote shell
+// command, escaping any embedded single quotes — same approach
+// engine/ssh's own (unexported) shellQuote uses, duplicated here
+// rather than imported so this package stays independent of
+// engine/ssh beyond the Transport interface it structurally satisfies.
+func shellQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		if r == '\'' {
+			b.WriteString(`'\''`)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
+}

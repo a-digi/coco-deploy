@@ -3,12 +3,65 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/a-digi/coco-deploy/caddy"
 	"github.com/a-digi/coco-deploy/engine"
 	"github.com/a-digi/coco-deploy/enginetest"
 )
+
+// engineWithCaddy wraps enginetest.Engine to additionally implement
+// caddyTransportProvider — enginetest.Engine itself deliberately
+// doesn't, so tests can also exercise the "engine doesn't support
+// caddy:" error path using the plain mock directly.
+type engineWithCaddy struct {
+	*enginetest.Engine
+	transport    caddy.Transport
+	transportErr error
+}
+
+func (e *engineWithCaddy) CaddyTransport() (caddy.Transport, error) {
+	return e.transport, e.transportErr
+}
+
+// stubTransport is a minimal, runner-test-only caddy.Transport — just
+// enough to drive Manager.Ensure end-to-end. caddy.Manager's own
+// fault-injection/edge-case coverage lives in caddy/manager_test.go;
+// this only needs to prove the runner wires things up correctly.
+type stubTransport struct {
+	files   map[string][]byte
+	failRun error
+}
+
+func (s *stubTransport) ReadFile(_ context.Context, path string) ([]byte, error) {
+	data, ok := s.files[path]
+	if !ok {
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	}
+	return data, nil
+}
+
+func (s *stubTransport) WriteFile(_ context.Context, path string, data []byte, _ os.FileMode) error {
+	if s.files == nil {
+		s.files = map[string][]byte{}
+	}
+	s.files[path] = append([]byte{}, data...)
+	return nil
+}
+
+func (s *stubTransport) Run(_ context.Context, _ string) (string, error) {
+	return "", s.failRun
+}
+
+func caddySpec() caddy.Spec {
+	return caddy.Spec{
+		RemotePath: "/etc/caddy/Caddyfile",
+		BlockID:    "coco-iam",
+		Block:      "coco-iam.example.com { reverse_proxy localhost:2026 }",
+	}
+}
 
 func baseRelease() engine.Release {
 	return engine.Release{
@@ -224,6 +277,96 @@ func TestDeploy_EmptyHookStringsAreSkipped(t *testing.T) {
 	}
 	if invoked != 1 {
 		t.Errorf("want 1 real hook invocation, got %d", invoked)
+	}
+}
+
+func TestDeploy_NoCaddyBlocks_IsANoOpEvenOnAnEngineThatDoesNotSupportIt(t *testing.T) {
+	eng := &enginetest.Engine{}
+	r := &Runner{Engine: eng}
+	rel := baseRelease() // rel.Caddy is nil
+
+	if err := r.Deploy(context.Background(), rel); err != nil {
+		t.Fatalf("Deploy: %v, want nil — an engine not implementing caddyTransportProvider must not matter when no caddy: blocks are declared", err)
+	}
+}
+
+func TestDeploy_CaddyDeclaredButEngineDoesNotSupportIt_ReturnsClearError(t *testing.T) {
+	eng := &enginetest.Engine{}
+	r := &Runner{Engine: eng}
+	rel := baseRelease()
+	rel.Caddy = []caddy.Spec{caddySpec()}
+
+	err := r.Deploy(context.Background(), rel)
+	if err == nil || !strings.Contains(err.Error(), "does not support managing Caddy") {
+		t.Fatalf("Deploy() error = %v, want a clear does-not-support error", err)
+	}
+	if contains(eng.CallsCopy(), "Rollback") {
+		t.Errorf("unsupported-caddy should not trigger Rollback: %v", eng.CallsCopy())
+	}
+}
+
+func TestDeploy_CaddySupported_EnsuresTheBlockAndContinuesToPostDeployHooks(t *testing.T) {
+	tr := &stubTransport{}
+	eng := &engineWithCaddy{Engine: &enginetest.Engine{}, transport: tr}
+	var hookCalls []string
+	r := &Runner{
+		Engine: eng,
+		ExecHook: func(_ context.Context, cmd string) error {
+			hookCalls = append(hookCalls, cmd)
+			return nil
+		},
+	}
+	rel := baseRelease()
+	rel.Caddy = []caddy.Spec{caddySpec()}
+	rel.Hooks.PostDeploy = []string{"echo done"}
+
+	if err := r.Deploy(context.Background(), rel); err != nil {
+		t.Fatalf("Deploy: %v, want nil", err)
+	}
+	if content, ok := tr.files["/etc/caddy/Caddyfile"]; !ok || !caddy.Detect(string(content), "coco-iam") {
+		t.Fatalf("expected the managed block to have been written via the engine's transport, files=%v", tr.files)
+	}
+	if len(hookCalls) != 1 || hookCalls[0] != "echo done" {
+		t.Errorf("post_deploy hooks should still run after a successful caddy step: %v", hookCalls)
+	}
+}
+
+func TestDeploy_CaddyFailure_ReportedButDoesNotRollbackOrRunPostDeployHooks(t *testing.T) {
+	tr := &stubTransport{failRun: errors.New("invalid Caddyfile syntax")}
+	eng := &engineWithCaddy{Engine: &enginetest.Engine{}, transport: tr}
+	var hookCalls []string
+	r := &Runner{
+		Engine: eng,
+		ExecHook: func(_ context.Context, cmd string) error {
+			hookCalls = append(hookCalls, cmd)
+			return nil
+		},
+	}
+	rel := baseRelease()
+	rel.Caddy = []caddy.Spec{caddySpec()}
+	rel.Hooks.PostDeploy = []string{"echo done"}
+
+	err := r.Deploy(context.Background(), rel)
+	if err == nil || !strings.Contains(err.Error(), "caddy") {
+		t.Fatalf("Deploy() error = %v, want a caddy-qualified error", err)
+	}
+	if contains(eng.CallsCopy(), "Rollback") {
+		t.Errorf("caddy failure should not trigger Rollback — the release itself is healthy: %v", eng.CallsCopy())
+	}
+	if len(hookCalls) != 0 {
+		t.Errorf("post_deploy hooks should not run after a caddy failure: %v", hookCalls)
+	}
+}
+
+func TestDeploy_CaddyTransportUnavailable_ReturnsError(t *testing.T) {
+	eng := &engineWithCaddy{Engine: &enginetest.Engine{}, transportErr: errors.New("ssh: engine not connected yet")}
+	r := &Runner{Engine: eng}
+	rel := baseRelease()
+	rel.Caddy = []caddy.Spec{caddySpec()}
+
+	err := r.Deploy(context.Background(), rel)
+	if err == nil || !strings.Contains(err.Error(), "get transport") {
+		t.Fatalf("Deploy() error = %v, want a get-transport error", err)
 	}
 }
 

@@ -19,8 +19,20 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/a-digi/coco-deploy/caddy"
 	"github.com/a-digi/coco-deploy/engine"
 )
+
+// caddyTransportProvider is an optional capability an Engine can
+// implement to support `caddy:` blocks in deploy.yaml — see the
+// caddy package. Checked via a type assertion in ensureCaddy, the
+// same "optional interface" idiom as io.ReaderFrom/io.WriterTo:
+// engines that don't implement it simply can't be combined with a
+// caddy: block, and Deploy reports that clearly rather than silently
+// ignoring the declared blocks.
+type caddyTransportProvider interface {
+	CaddyTransport() (caddy.Transport, error)
+}
 
 // Logger is the minimum logging contract the runner uses.
 type Logger interface {
@@ -63,6 +75,19 @@ func (r *Runner) Deploy(ctx context.Context, rel engine.Release) error {
 		return r.handlePhaseFailure(ctx, rel, log, err)
 	}
 
+	// Caddy management runs after HealthCheck has already confirmed
+	// the new release is live and healthy — a failure here is
+	// reported (Deploy returns a non-nil error, so the CLI exits
+	// non-zero) but deliberately does NOT roll back the release,
+	// same precedent as a post_deploy hook failure below: the
+	// deployed code is genuinely fine, only the reverse-proxy
+	// attachment step failed, and reverting a confirmed-healthy
+	// release over that would be disproportionate.
+	if err := r.ensureCaddy(ctx, rel, log); err != nil {
+		log.Errorf("[deploy] caddy: %v", err)
+		return fmt.Errorf("caddy: %w", err)
+	}
+
 	if err := runHooks(ctx, execHook, log, "post_deploy", rel.Hooks.PostDeploy); err != nil {
 		return fmt.Errorf("post_deploy hook: %w", err)
 	}
@@ -90,6 +115,34 @@ func (r *Runner) runDeployPhases(ctx context.Context, rel engine.Release, log Lo
 	log.Infof("[deploy] health check %s", rel.HealthCheck.URL)
 	if err := r.Engine.HealthCheck(ctx, rel); err != nil {
 		return fmt.Errorf("health check: %w", err)
+	}
+	return nil
+}
+
+// ensureCaddy is a no-op when rel.Caddy is empty — every existing
+// deploy.yaml without a caddy: block sees zero behavior change. When
+// non-empty, it requires the engine to implement
+// caddyTransportProvider; an engine that doesn't is a clear
+// configuration error (declaring caddy: with an engine that can't
+// honor it), not a silent skip.
+func (r *Runner) ensureCaddy(ctx context.Context, rel engine.Release, log Logger) error {
+	if len(rel.Caddy) == 0 {
+		return nil
+	}
+	provider, ok := r.Engine.(caddyTransportProvider)
+	if !ok {
+		return fmt.Errorf("engine %q does not support managing Caddy config, but deploy.yaml declares %d caddy: block(s)", r.Engine.Name(), len(rel.Caddy))
+	}
+	transport, err := provider.CaddyTransport()
+	if err != nil {
+		return fmt.Errorf("get transport: %w", err)
+	}
+	log.Infof("[deploy] caddy (%d block(s))", len(rel.Caddy))
+	mgr := &caddy.Manager{}
+	for i, spec := range rel.Caddy {
+		if err := mgr.Ensure(ctx, transport, spec); err != nil {
+			return fmt.Errorf("block[%d] (%s): %w", i, spec.BlockID, err)
+		}
 	}
 	return nil
 }

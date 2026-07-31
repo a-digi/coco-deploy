@@ -19,13 +19,19 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-type client struct {
+type Client struct {
 	cfg  *Config
 	sshc *ssh.Client
 	sftp *sftp.Client
 }
 
-func dial(ctx context.Context, cfg *Config) (*client, error) {
+// Dial opens a new SSH+SFTP connection to cfg's host, authenticating
+// per cfg's key_file/password/agent precedence and verifying the host
+// key per cfg's known_hosts_file setting. Exported so other coco-deploy
+// packages (e.g. a Caddy config manager) can reuse the same
+// battle-tested connection/auth logic against the same ssh: config
+// block a deploy.yaml already declares, without re-implementing it.
+func Dial(ctx context.Context, cfg *Config) (*Client, error) {
 	authMethods, err := buildAuthMethods(cfg)
 	if err != nil {
 		return nil, err
@@ -59,10 +65,10 @@ func dial(ctx context.Context, cfg *Config) (*client, error) {
 		_ = sshc.Close()
 		return nil, fmt.Errorf("ssh: sftp subsystem: %w", err)
 	}
-	return &client{cfg: cfg, sshc: sshc, sftp: sftpc}, nil
+	return &Client{cfg: cfg, sshc: sshc, sftp: sftpc}, nil
 }
 
-func (c *client) Close() error {
+func (c *Client) Close() error {
 	var firstErr error
 	if c.sftp != nil {
 		if err := c.sftp.Close(); err != nil {
@@ -77,7 +83,7 @@ func (c *client) Close() error {
 	return firstErr
 }
 
-func (c *client) Run(ctx context.Context, cmd string) (string, error) {
+func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
 	full := c.withSudo(cmd)
 	s, err := c.sshc.NewSession()
 	if err != nil {
@@ -112,12 +118,12 @@ func (c *client) Run(ctx context.Context, cmd string) (string, error) {
 	return out, nil
 }
 
-func (c *client) MkdirAll(ctx context.Context, p string) error {
+func (c *Client) MkdirAll(ctx context.Context, p string) error {
 	_, err := c.Run(ctx, fmt.Sprintf("mkdir -p %s", shellQuote(p)))
 	return err
 }
 
-func (c *client) UploadFile(ctx context.Context, localPath, remotePath string, mode os.FileMode) error {
+func (c *Client) UploadFile(ctx context.Context, localPath, remotePath string, mode os.FileMode) error {
 	if err := c.MkdirAll(ctx, filepath.ToSlash(filepath.Dir(remotePath))); err != nil {
 		return err
 	}
@@ -146,7 +152,7 @@ func (c *client) UploadFile(ctx context.Context, localPath, remotePath string, m
 	return nil
 }
 
-func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) error {
+func (c *Client) UploadDir(ctx context.Context, localDir, remoteDir string) error {
 	if err := c.MkdirAll(ctx, remoteDir); err != nil {
 		return err
 	}
@@ -181,13 +187,32 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) erro
 	return nil
 }
 
-func (c *client) Symlink(ctx context.Context, target, linkPath string) error {
+func (c *Client) Symlink(ctx context.Context, target, linkPath string) error {
 	cmd := fmt.Sprintf("ln -sfn %s %s", shellQuote(target), shellQuote(linkPath))
 	_, err := c.Run(ctx, cmd)
 	return err
 }
 
-func (c *client) WriteFile(ctx context.Context, remotePath string, data []byte, mode os.FileMode) error {
+// ReadFile returns remotePath's full contents. Returns an error
+// wrapping os.ErrNotExist-compatible behavior from the sftp package
+// when remotePath doesn't exist — callers that treat "missing file"
+// as a valid state (e.g. a Caddy config manager creating one for the
+// first time) should check with errors.Is(err, os.ErrNotExist) via
+// sftp's own error wrapping rather than assuming presence.
+func (c *Client) ReadFile(ctx context.Context, remotePath string) ([]byte, error) {
+	f, err := c.sftp.Open(remotePath)
+	if err != nil {
+		return nil, fmt.Errorf("sftp open %s: %w", remotePath, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("sftp read %s: %w", remotePath, err)
+	}
+	return data, nil
+}
+
+func (c *Client) WriteFile(ctx context.Context, remotePath string, data []byte, mode os.FileMode) error {
 	if err := c.MkdirAll(ctx, filepath.ToSlash(filepath.Dir(remotePath))); err != nil {
 		return err
 	}
@@ -208,11 +233,11 @@ func (c *client) WriteFile(ctx context.Context, remotePath string, data []byte, 
 	return nil
 }
 
-func (c *client) Stat(remotePath string) (os.FileInfo, error) {
+func (c *Client) Stat(remotePath string) (os.FileInfo, error) {
 	return c.sftp.Stat(remotePath)
 }
 
-func (c *client) ReadlinkSafe(remotePath string) string {
+func (c *Client) ReadlinkSafe(remotePath string) string {
 	target, err := c.sftp.ReadLink(remotePath)
 	if err != nil {
 		return ""
@@ -220,7 +245,7 @@ func (c *client) ReadlinkSafe(remotePath string) string {
 	return target
 }
 
-func (c *client) ListDir(remotePath string) ([]string, error) {
+func (c *Client) ListDir(remotePath string) ([]string, error) {
 	fis, err := c.sftp.ReadDir(remotePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -235,7 +260,7 @@ func (c *client) ListDir(remotePath string) ([]string, error) {
 	return out, nil
 }
 
-func (c *client) withSudo(cmd string) string {
+func (c *Client) withSudo(cmd string) string {
 	if !c.cfg.Sudo {
 		return cmd
 	}

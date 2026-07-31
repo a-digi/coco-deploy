@@ -63,3 +63,19 @@ remote_hooks:
     - systemctl stop myapp.service || true
   post_deploy:
     - systemctl status myapp.service
+
+# caddy: is optional. Each entry ensures one block of Caddy config
+# exists in a remote Caddyfile — inserted once, on first deploy, and
+# never touched again afterward (even if this block's text changes in
+# a later edit here — see plan/coco-deploy-caddy-driver/plan.md's
+# "Explicit tradeoff" section for why). Existing content in the
+# remote file, and any block whose block_id already appears there, is
+# never modified.
+caddy:
+  - remote_path: /etc/caddy/Caddyfile
+    block_id: myapp
+    block: |
+      app.example.com {
+        reverse_proxy localhost:8080
+      }
+    reload_command: "systemctl reload caddy"   # optional; this is the default
