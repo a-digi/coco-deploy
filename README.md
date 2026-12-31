@@ -1,8 +1,33 @@
 # coco-deploy
 
-A YAML-driven, engine-pluggable deployment library for Go. Define your deploy once in a YAML file and run it from a CLI binary or drive it programmatically from any Go application.
+A YAML-driven, engine-pluggable deployment tool and Go library. Define your deploy once in a YAML file and run it with the `coco-deploy` executable, or drive it programmatically from any Go application.
 
-## Install
+## The executable
+
+A project only provides its configuration and its secrets. It does not have to build anything:
+
+```
+deploy/
+  prod/deploy.yaml     # what goes where
+  secrets/             # keep it out of Git
+```
+
+```bash
+coco-deploy validate --config deploy/prod/deploy.yaml   # checks the file, connects to nothing
+coco-deploy deploy   --config deploy/prod/deploy.yaml
+coco-deploy status   --config deploy/prod/deploy.yaml
+coco-deploy rollback --config deploy/prod/deploy.yaml
+```
+
+| Command | Result |
+|---|---|
+| `make build` | `bin/coco-deploy` for this computer |
+| `make release` | `release/` with the executables for macOS and Linux (arm64 and amd64) and `checksums.txt` |
+
+To publish a version, run `make release`, create the release on GitHub, and attach all files from `release/`.
+Whoever downloads an executable compares it with `checksums.txt` before starting it.
+
+## Use as a library
 
 ```bash
 go get github.com/a-digi/coco-deploy
@@ -41,7 +66,7 @@ health_check:
   timeout: 60s
 ```
 
-Build and run a deploy binary for your project:
+To drive a deploy from your own Go program instead of the executable:
 
 ```go
 package main
