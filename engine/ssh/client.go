@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -92,7 +93,7 @@ func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
 	defer s.Close()
 
 	done := make(chan struct{})
-	var buf bytes.Buffer
+	var buf combinedOutput
 	s.Stdout = &buf
 	s.Stderr = &buf
 
@@ -116,6 +117,26 @@ func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
 		return out, fmt.Errorf("ssh: %q: %w (output: %s)", full, err, out)
 	}
 	return out, nil
+}
+
+// combinedOutput collects stdout and stderr of one command. The ssh
+// package writes both at the same time, and a plain bytes.Buffer then
+// loses text.
+type combinedOutput struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *combinedOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+func (o *combinedOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
 }
 
 func (c *Client) MkdirAll(ctx context.Context, p string) error {
