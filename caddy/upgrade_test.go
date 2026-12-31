@@ -42,7 +42,7 @@ func (u *upgradeTransport) Run(ctx context.Context, cmd string) (string, error) 
 		return u.host, nil
 	case cmd == shellCommand(inspectServiceScript):
 		return u.service, nil
-	case strings.Contains(cmd, "systemd-run"):
+	case strings.Contains(cmd, "--unit=coco-deploy-caddy-upgrade"):
 		u.steps = append(u.steps, "update")
 		u.runContextCancelled = ctx.Err() != nil
 		return u.runOut, u.runErr
@@ -79,8 +79,9 @@ func TestUpgradeServer(t *testing.T) {
 		"strange folder": {server: upgradeTransport{host: older, service: good, prepareOut: "work=/etc"}, wantSteps: "prepare", wantErr: "nothing was updated"},
 		"old version is back": {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runOut: "https://a.example.com:443 answers 502\nresult=back", runErr: failed},
 			wantSteps: "prepare update", wantErr: "2.10.2 is running again: https://a.example.com:443 answers 502"},
-		"both do not work": {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runOut: "result=broken", runErr: failed}, wantSteps: "prepare update", wantErr: "neither does the old version"},
-		"connection lost":  {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runErr: errors.New("EOF")}, wantSteps: "prepare update", wantErr: "the result is unknown"},
+		"both do not work":     {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runOut: "result=broken", runErr: failed}, wantSteps: "prepare update", wantErr: "neither does the old version"},
+		"could not be started": {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runOut: "no bus\nresult=not started", runErr: failed}, wantSteps: "prepare update", wantErr: "nothing was updated"},
+		"connection lost":      {server: upgradeTransport{host: older, service: good, prepareOut: prepared, runErr: errors.New("EOF")}, wantSteps: "prepare update", wantErr: "the result is unknown"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

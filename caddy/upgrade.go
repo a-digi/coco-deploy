@@ -85,6 +85,8 @@ func UpgradeServer(ctx context.Context, t Transport, spec ServerSpec, confirm fu
 		return fmt.Errorf("Caddy %s did not work, the old version %s is running again: %s", spec.Version, host.caddyVersion, lastLines(out, err))
 	case "broken":
 		return fmt.Errorf("Caddy %s did not work, and neither does the old version %s. Look at it on the server now with: systemctl status caddy\n%s", spec.Version, host.caddyVersion, lastLines(out, err))
+	case "not started":
+		return fmt.Errorf("nothing was updated, the update could not be started: %s", lastLines(out, err))
 	default:
 		return fmt.Errorf("the result is unknown, probably the connection was lost. The server finishes the update alone. Look at it in some minutes with: caddy version; systemctl status caddy (%s)", lastLines(out, err))
 	}
@@ -230,12 +232,21 @@ func valueOf(out, name string) string {
 	return value
 }
 
+// checkBackgroundScript makes sure that runUpgradeScript can start its
+// service, which needs D-Bus.
+const checkBackgroundScript = `
+if ! systemd-run --quiet --wait --collect true; then
+	echo "The server cannot run the update in the background. It probably lacks D-Bus: apt install dbus"
+	exit 1
+fi
+`
+
 // prepareUpgradeScript downloads the new and the old package, the old one
 // for the way back, and lets the new program check the Caddyfile as the
 // user of the service: as root it could leave log files behind that the
 // service cannot write.
 func prepareUpgradeScript(version string, s caddyService) string {
-	return addSourceScript + strings.NewReplacer(
+	return checkBackgroundScript + addSourceScript + strings.NewReplacer(
 		"@VERSION@", version, "@OLD_PACKAGE@", s.packageVersion, "@USER@", s.user, "@CADDYFILE@", caddyfilePath,
 	).Replace(`
 folder=$(mktemp -d /var/tmp/coco-deploy-caddy.XXXXXXXX)
@@ -266,7 +277,7 @@ func runUpgradeScript(work, version, oldVersion string, probes []probe) string {
 work=` + work + `
 systemd-run --quiet --wait --collect --unit=coco-deploy-caddy-upgrade sh -c ` + shellQuote(upgradeScript(work, version, oldVersion, probes)) + `
 status=$?
-cat "$work/log" 2>/dev/null
+if [ -e "$work/log" ]; then cat "$work/log"; else echo "result=not started"; fi
 rm -rf "$work"
 exit $status
 `
