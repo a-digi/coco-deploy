@@ -95,7 +95,7 @@ See [`examples/example.yaml`](examples/example.yaml) for a fully annotated confi
 |---|---|
 | `deploy` | Run the full lifecycle (default) |
 | `status` | Show what is currently deployed on the target |
-| `rollback` | Swap `current` back to the previous release |
+| `rollback` | Go back to the release that ran before the current one, and restart the processes |
 | `validate` | Parse and validate the YAML without connecting |
 | `caddy-upgrade` | Update the Caddy of the server (see below) |
 
@@ -132,7 +132,7 @@ ssh:
 
 **Layouts:**
 
-- `capistrano` — each deploy lands in `releases/<stamp>/`, an atomic `current` symlink swap activates it, rollback restores the previous symlink instantly.
+- `capistrano` — each deploy lands in `releases/<stamp>/`, an atomic `current` symlink swap activates it, rollback restores the previous symlink instantly. Each release notes in `.previous-release` which one ran before it, so `coco-deploy rollback` skips releases that failed. It does not change Caddy entries, `shared/` or files with an absolute target.
 - `flat` — artifacts overwrite their declared targets in place. No release history, no rollback.
 
 **Target directory structure (capistrano):**

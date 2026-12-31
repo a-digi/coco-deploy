@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -181,16 +180,17 @@ func cmdRollback(args []string) error {
 	ctx, cancel := signalAwareContext()
 	defer cancel()
 
-	if err := eng.Preflight(ctx, rel); err != nil {
-		return fmt.Errorf("preflight: %w", err)
+	target, ok := eng.(interface {
+		RollbackToPrevious(ctx context.Context, rel engine.Release) (string, error)
+	})
+	if !ok {
+		return fmt.Errorf("rollback: %w", engine.ErrRollbackUnsupported)
 	}
-	if err := eng.Rollback(ctx, rel); err != nil {
-		if errors.Is(err, engine.ErrRollbackUnsupported) {
-			return fmt.Errorf("rollback: %w (no previous release captured — is this the first deploy?)", err)
-		}
-		return err
+	previous, err := target.RollbackToPrevious(ctx, rel)
+	if err != nil {
+		return fmt.Errorf("rollback: %w", err)
 	}
-	fmt.Println("rollback: complete")
+	fmt.Printf("rollback: %s is running again\n", previous)
 	return nil
 }
 

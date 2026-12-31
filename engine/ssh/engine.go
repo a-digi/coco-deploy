@@ -256,6 +256,9 @@ func (e *Engine) StartProcesses(ctx context.Context, rel engine.Release) error {
 	}
 	if e.cfg.Layout != LayoutFlat {
 		e.prevRelease = e.client.ReadlinkSafe(e.paths.current)
+		if err := e.rememberPreviousRelease(ctx, rel.VersionStamp); err != nil {
+			return fmt.Errorf("remember previous release: %w", err)
+		}
 		target := e.paths.releaseDir(rel.VersionStamp)
 		if err := e.client.Symlink(ctx, target, e.paths.current); err != nil {
 			return fmt.Errorf("symlink current: %w", err)
@@ -343,15 +346,7 @@ func (e *Engine) Rollback(ctx context.Context, rel engine.Release) error {
 	if e.prevRelease == "" {
 		return engine.ErrRollbackUnsupported
 	}
-	if err := e.client.Symlink(ctx, e.prevRelease, e.paths.current); err != nil {
-		return fmt.Errorf("rollback symlink: %w", err)
-	}
-	for _, p := range rel.Processes {
-		if err := e.restartUnit(ctx, p); err != nil {
-			return fmt.Errorf("rollback restart %q: %w", p.Name, err)
-		}
-	}
-	return nil
+	return e.switchTo(ctx, e.prevRelease, rel)
 }
 
 func (e *Engine) Status(ctx context.Context) (engine.StatusReport, error) {
@@ -367,13 +362,9 @@ func (e *Engine) Status(ctx context.Context) (engine.StatusReport, error) {
 	if currentTarget != "" {
 		report.CurrentVersion = path.Base(currentTarget)
 	}
-	if entries, err := e.client.ListDir(e.paths.releases); err == nil {
-		sort.Sort(sort.Reverse(sort.StringSlice(entries)))
-		for _, name := range entries {
-			if name != report.CurrentVersion {
-				report.PreviousVersion = name
-				break
-			}
+	if report.CurrentVersion != "" {
+		if previous, err := e.previousRelease(ctx, report.CurrentVersion); err == nil {
+			report.PreviousVersion = previous
 		}
 	}
 	report.Notes["target_dir"] = e.paths.base
@@ -399,8 +390,13 @@ func (e *Engine) PruneOldReleases(ctx context.Context) error {
 	sort.Sort(sort.Reverse(sort.StringSlice(entries)))
 	toDelete := entries[e.cfg.KeepReleases:]
 	current := path.Base(e.client.ReadlinkSafe(e.paths.current))
+	// Several failed deploys must not push out the release to go back to.
+	previous, err := e.previousRelease(ctx, current)
+	if err != nil {
+		previous = "" // its folder is gone, so there is nothing to protect
+	}
 	for _, name := range toDelete {
-		if name == current {
+		if name == current || name == previous {
 			continue
 		}
 		dir := e.paths.releaseDir(name)
