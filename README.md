@@ -232,7 +232,8 @@ fingerprint of the signing key is fixed in `caddy/server.go`; another key is ref
 locked with `apt-mark hold`, so `apt upgrade` does not change it. **Security updates of Caddy therefore
 do not come by themselves.** If a later step of the deploy fails, the installed Caddy stays.
 
-`tests/caddy-install/run.sh` tries all of this on GitHub's throwaway machines after each push to `main`.
+`tests/caddy-install/run.sh debian:13` tries all of this on a throwaway server in Docker. GitHub runs it for
+Debian and Ubuntu after each push to `main`.
 
 ## Caddy Server config attachment
 
