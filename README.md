@@ -101,13 +101,14 @@ See [`examples/example.yaml`](examples/example.yaml) for a fully annotated confi
 ## Deploy lifecycle
 
 ```
-pre_deploy hooks  →  Preflight  →  UploadArtifacts  →  RenderEnv
-    →  StartProcesses  →  HealthCheck  →  caddy:  →  post_deploy hooks
+pre_deploy hooks  →  caddy_server:  →  Preflight  →  UploadArtifacts  →  RenderEnv
+    →  StartProcesses  →  caddy:  →  HealthCheck  →  post_deploy hooks
 ```
 
 On any failure up through `HealthCheck` the engine's `Rollback` is called automatically (disable with
-`--no-rollback`). A failure in the `caddy:` phase or in `post_deploy` hooks is reported but does
-**not** roll back — the release itself already passed its health check by that point.
+`--no-rollback`), and the previous Caddy entries come back too. A failure in the `caddy:` phase is
+reported, but the health check still decides: a healthy release stays, an unhealthy one is rolled
+back. A failure in `post_deploy` hooks is reported and does **not** roll back.
 
 ## SSH engine
 
@@ -205,7 +206,33 @@ remote_hooks:
 | `config` | YAML parser; produces a `File` ready to `Build()` into a `Release` |
 | `secrets` | `literal:` / `env:` / `file:` secret resolver |
 | `enginetest` | In-memory mock engine for use in tests |
-| `caddy` | Optional Caddy Server config-attachment driver (see below) |
+| `caddy` | Optional check and installation of Caddy, and its site entries (see below) |
+
+## Install Caddy if it is missing
+
+```yaml
+caddy_server:
+  version: "2.11.9"
+```
+
+Optional. Without this section, the Caddy on the server is not looked at. With it, this happens before
+anything else is changed on the server:
+
+| On the server | Result |
+|---|---|
+| No Caddy | installs exactly this version |
+| The same version | continues |
+| A newer version | continues with a note |
+| An older version | stops; a deploy never updates Caddy, because other sites depend on it |
+| Caddy is stopped, or its version cannot be read | stops |
+| Port 80 or 443 is used by another program | stops |
+
+Caddy comes from its official package source, for Debian and Ubuntu with systemd, and needs root. The
+fingerprint of the signing key is fixed in `caddy/server.go`; another key is refused. The version is
+locked with `apt-mark hold`, so `apt upgrade` does not change it. **Security updates of Caddy therefore
+do not come by themselves.** If a later step of the deploy fails, the installed Caddy stays.
+
+`tests/caddy-install/run.sh` tries all of this on GitHub's throwaway machines after each push to `main`.
 
 ## Caddy Server config attachment
 
@@ -240,11 +267,14 @@ and reconciles `block` against it:
 
 Whenever a write does happen: `Ensure` takes a timestamped backup (`<remote_path>.bak.<unix-ts>`)
 first, writes the reconciled content, runs `caddy validate --config <remote_path>`, and only on
-success runs `reload_command`. A validate failure restores the backup and returns an error without
-reloading.
+success runs `reload_command`. A validate failure restores the previous content (or removes the file if
+there was none) and returns an error without reloading.
 
-This is not a new `engine.Engine` — it's an independent phase that runs after `HealthCheck` succeeds,
-composing with whichever engine is active. An engine opts in by implementing:
+Several entries belong together: if one fails, the entries before it are taken back as well. A Caddyfile
+that somebody else changed during the deploy is never overwritten on the way back, only reported.
+
+This is not a new `engine.Engine` — it's an independent phase that runs before `HealthCheck`, because
+the checked address often exists only once its entry is there. It works by composing with whichever engine is active. An engine opts in by implementing:
 
 ```go
 type caddyTransportProvider interface {

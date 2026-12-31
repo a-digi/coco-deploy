@@ -223,6 +223,37 @@ func TestLoad_OmittedCaddyBlockIsEmptyNotAnError(t *testing.T) {
 	}
 }
 
+func TestLoad_CaddyServer(t *testing.T) {
+	tests := map[string]struct {
+		section string
+		want    string
+		wantErr string
+	}{
+		"left out":           {},
+		"with a version":     {section: "caddy_server:\n  version: \"2.11.9\"\n", want: "2.11.9"},
+		"without a version":  {section: "caddy_server: {}\n", wantErr: "caddy_server"},
+		"empty":              {section: "caddy_server:\n", wantErr: "caddy_server is empty"},
+		"incomplete version": {section: "caddy_server:\n  version: \"2\"\n", wantErr: "complete number"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			f, err := Load(writeTemp(t, "deploy.yaml", validYAML+"\n"+tc.section))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if (f.CaddyServer == nil) != (tc.want == "") || (f.CaddyServer != nil && f.CaddyServer.Version != tc.want) {
+				t.Errorf("caddy_server = %+v, want version %q", f.CaddyServer, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoad_RejectsInvalidCaddyEntry(t *testing.T) {
 	path := writeTemp(t, "deploy.yaml", validYAML+`
 caddy:

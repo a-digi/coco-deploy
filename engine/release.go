@@ -38,9 +38,11 @@ type Release struct {
 	RemoteHooks  RemoteHooks
 	HealthCheck  HealthCheck
 	// Caddy lists zero or more managed Caddy config blocks the
-	// runner ensures exist once the release is confirmed healthy —
-	// see the caddy package. Most releases have none.
+	// runner ensures exist before the health check — see the caddy
+	// package. Most releases have none.
 	Caddy []caddy.Spec
+	// CaddyServer is the Caddy version the host needs. nil: not checked.
+	CaddyServer *caddy.ServerSpec
 }
 
 // Artifact is one immutable bag of bytes plus where + how it

@@ -46,13 +46,17 @@ func (e *Engine) ensureClient(ctx context.Context) error {
 	return nil
 }
 
+// Connect opens the connection before Preflight, so that the runner can
+// check the host before anything is changed there.
+func (e *Engine) Connect(ctx context.Context) error {
+	return e.ensureClient(ctx)
+}
+
 // CaddyTransport implements the runner's optional Caddy-management
 // capability by handing back the same live *Client the deploy itself
 // is already using — no second connection, no re-parsing the ssh:
 // config block independently. Returns an error if called before
-// Preflight has established a connection (the normal runner lifecycle
-// always calls this after Preflight/UploadArtifacts/StartProcesses/
-// HealthCheck have already run, so e.client is expected to be set).
+// Connect or Preflight has established a connection.
 func (e *Engine) CaddyTransport() (caddy.Transport, error) {
 	if e.client == nil {
 		return nil, fmt.Errorf("ssh: engine not connected yet (CaddyTransport called before Preflight)")

@@ -42,8 +42,11 @@ type File struct {
 	// exist on a remote host — see the caddy package's own doc
 	// comment and plan/coco-deploy-caddy-driver/plan.md. Optional;
 	// most deploy.yaml files won't have one.
-	Caddy   []caddy.Spec
-	BaseDir string
+	Caddy []caddy.Spec
+	// CaddyServer names the Caddy version the host needs. Optional;
+	// nil means that the installed Caddy is not looked at.
+	CaddyServer *caddy.ServerSpec
+	BaseDir     string
 }
 
 // ReleaseSpec mirrors the YAML `release:` block.
@@ -133,6 +136,12 @@ func load(r io.Reader, baseDir string) (*File, error) {
 	}
 	if err := decodeChild(doc, "caddy", &out.Caddy); err != nil {
 		return nil, err
+	}
+	if err := decodeChild(doc, "caddy_server", &out.CaddyServer); err != nil {
+		return nil, err
+	}
+	if out.CaddyServer == nil && childNode(doc, "caddy_server") != nil {
+		return nil, errors.New("config: caddy_server is empty, it needs a version")
 	}
 	out.EngineBlock = childNode(doc, out.EngineName)
 	if out.EngineBlock == nil {
@@ -225,6 +234,11 @@ func validate(f *File) error {
 			return fmt.Errorf("config: health_check.url must be http(s)")
 		}
 	}
+	if f.CaddyServer != nil {
+		if err := f.CaddyServer.Validate(); err != nil {
+			return fmt.Errorf("config: caddy_server: %w", err)
+		}
+	}
 	seenCaddyBlockIDs := map[string]struct{}{}
 	for i := range f.Caddy {
 		// Validate takes a pointer receiver and defaults ReloadCommand
@@ -268,7 +282,8 @@ func (f *File) Build(versionStamp string) (engine.Engine, engine.Release, error)
 			TimeoutMS:    parseDurationMSOrDefault(f.HealthCheck.Timeout, 60_000),
 			IntervalMS:   parseDurationMSOrDefault(f.HealthCheck.Interval, 2_000),
 		},
-		Caddy: append([]caddy.Spec{}, f.Caddy...),
+		Caddy:       append([]caddy.Spec{}, f.Caddy...),
+		CaddyServer: f.CaddyServer,
 	}
 	for _, a := range f.Artifacts {
 		mode, err := parseOctalMode(a.Mode)

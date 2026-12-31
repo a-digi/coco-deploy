@@ -34,3 +34,6 @@ go.work.sum
 # The built executables
 /bin/
 /release/
+
+# Written by Finder on the Mac
+.DS_Store

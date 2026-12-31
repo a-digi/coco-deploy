@@ -2,9 +2,7 @@ package caddy
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 )
@@ -41,7 +39,8 @@ func (m *Manager) now() time.Time {
 //     or empty — nothing to back up),
 //  2. writes Reconcile's merged content back,
 //  3. runs `caddy validate` against the new file — on failure,
-//     restores the backup and returns an error without reloading,
+//     restores the previous content (or removes a file that did not
+//     exist before) and returns an error without reloading,
 //  4. runs spec.ReloadCommand.
 //
 // spec is validated (and defaulted) at the top of Ensure, so callers
@@ -52,9 +51,9 @@ func (m *Manager) Ensure(ctx context.Context, t Transport, spec Spec) error {
 		return fmt.Errorf("caddy: invalid spec: %w", err)
 	}
 
-	current, err := t.ReadFile(ctx, spec.RemotePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("caddy: read %s: %w", spec.RemotePath, err)
+	current, existed, err := readIfExists(ctx, t, spec.RemotePath)
+	if err != nil {
+		return err
 	}
 	content := string(current)
 
@@ -76,10 +75,14 @@ func (m *Manager) Ensure(ctx context.Context, t Transport, spec Spec) error {
 
 	validateCmd := fmt.Sprintf("caddy validate --config %s", shellQuote(spec.RemotePath))
 	if _, err := t.Run(ctx, validateCmd); err != nil {
-		if len(current) > 0 {
-			if restoreErr := t.WriteFile(ctx, spec.RemotePath, current, 0o644); restoreErr != nil {
-				return fmt.Errorf("caddy: validate %s failed (%v), AND restoring the previous content also failed: %w", spec.RemotePath, err, restoreErr)
+		if !existed {
+			if removeErr := removeFile(ctx, t, spec.RemotePath); removeErr != nil {
+				return fmt.Errorf("caddy: validate %s failed (%v), AND removing the new file also failed: %w", spec.RemotePath, err, removeErr)
 			}
+			return fmt.Errorf("caddy: validate %s: %w (the new file was removed again, not reloaded)", spec.RemotePath, err)
+		}
+		if restoreErr := t.WriteFile(ctx, spec.RemotePath, current, 0o644); restoreErr != nil {
+			return fmt.Errorf("caddy: validate %s failed (%v), AND restoring the previous content also failed: %w", spec.RemotePath, err, restoreErr)
 		}
 		return fmt.Errorf("caddy: validate %s: %w (previous content restored, not reloaded)", spec.RemotePath, err)
 	}

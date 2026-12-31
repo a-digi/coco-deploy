@@ -214,6 +214,9 @@ func cmdValidate(args []string) error {
 	fmt.Printf("  artifacts: %d\n", len(rel.Artifacts))
 	fmt.Printf("  processes: %d\n", len(rel.Processes))
 	fmt.Printf("  env vars:  %d\n", len(rel.Env))
+	if rel.CaddyServer != nil {
+		fmt.Printf("  caddy:     %s\n", rel.CaddyServer.Version)
+	}
 	if rel.HealthCheck.URL != "" {
 		fmt.Printf("  health:    %s\n", rel.HealthCheck.URL)
 	}
