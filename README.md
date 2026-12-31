@@ -97,6 +97,7 @@ See [`examples/example.yaml`](examples/example.yaml) for a fully annotated confi
 | `status` | Show what is currently deployed on the target |
 | `rollback` | Swap `current` back to the previous release |
 | `validate` | Parse and validate the YAML without connecting |
+| `caddy-upgrade` | Update the Caddy of the server (see below) |
 
 ## Deploy lifecycle
 
@@ -223,7 +224,7 @@ anything else is changed on the server:
 | No Caddy | installs exactly this version |
 | The same version | continues |
 | A newer version | continues with a note |
-| An older version | stops; a deploy never updates Caddy, because other sites depend on it |
+| An older version | stops; only `coco-deploy caddy-upgrade` updates it |
 | Caddy is stopped, or its version cannot be read | stops |
 | Port 80 or 443 is used by another program | stops |
 
@@ -231,6 +232,21 @@ Caddy comes from its official package source, for Debian and Ubuntu with systemd
 fingerprint of the signing key is fixed in `caddy/server.go`; another key is refused. The version is
 locked with `apt-mark hold`, so `apt upgrade` does not change it. **Security updates of Caddy therefore
 do not come by themselves.** If a later step of the deploy fails, the installed Caddy stays.
+
+### Update Caddy
+
+Raise `caddy_server.version`, then run `coco-deploy caddy-upgrade --config deploy/prod/deploy.yaml`:
+
+1. It names the old and the new version and **all** sites on the server, and asks.
+2. It downloads both versions and checks the server's Caddyfile with the new one. If that fails, nothing
+   is updated.
+3. It installs the new version and restarts Caddy. All sites are briefly unreachable.
+4. It asks every site on the server itself, before and after. If one that answered before gives no answer
+   or an error (5xx) afterwards, the old version is installed again.
+
+Once step 3 has started, the server finishes it alone, even if the connection breaks. It works for a Caddy
+that was installed as a package and uses `/etc/caddy/Caddyfile`. It never goes back to an older version on
+request. A new version can behave differently although the Caddyfile is valid, so try it locally first.
 
 `tests/caddy-install/run.sh debian:13` tries all of this on a throwaway server in Docker. GitHub runs it for
 Debian and Ubuntu after each push to `main`.

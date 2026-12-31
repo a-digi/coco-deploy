@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs Caddy for real, over SSH, on a throwaway server in Docker.
+# Installs and updates Caddy for real, over SSH, on a throwaway server in Docker.
 # Usage: tests/caddy-install/run.sh debian:13
 set -euo pipefail
 
@@ -148,5 +148,63 @@ step "Caddy is stopped: stops with a clear message"
 write_config "$version"
 on_server systemctl stop caddy
 must_refuse "is not running"
+on_server systemctl start caddy
+
+# upgrade <answer>
+upgrade() { echo "$1" | "$work/coco-deploy" caddy-upgrade --config "$work/deploy.yaml" > "$work/out" 2>&1; }
+must_not_upgrade() {
+	if upgrade yes; then cat "$work/out"; fail "the update should have stopped"; fi
+	cat "$work/out"
+	grep -qF -- "$1" "$work/out" || fail "expected the message: $1"
+	must_run "$old"
+}
+must_run() {
+	case "$(on_server caddy version)" in "v$1 "*) ;; *) fail "expected Caddy $1" ;; esac
+	[ "$(on_server systemctl is-active caddy)" = active ] || fail "Caddy does not run"
+	[ "$(on_server apt-mark showhold)" = caddy ] || fail "the version is not locked"
+	[ "$(curl -fsS http://localhost:8099/page.txt)" = hello ] || fail "the page does not answer"
+	if on_server sh -c 'ls -d /var/tmp/coco-deploy-caddy.*' 2> /dev/null; then fail "the download stayed behind"; fi
+}
+
+step "Update: go to an older version for the next cases"
+old=2.11.8
+on_server apt-get -q install -y --allow-downgrades --allow-change-held-packages "caddy=$old" > "$work/out" 2>&1
+on_server apt-mark hold caddy
+on_server systemctl restart caddy
+sleep 2
+must_run "$old"
+
+step "Update: the answer is no"
+if upgrade no; then fail "the update should have stopped"; fi
+cat "$work/out"
+grep -q "localhost (8099)" "$work/out" || fail "the site is not named"
+must_run "$old"
+
+step "Update: the Caddyfile on the server is broken"
+on_server cp -p /etc/caddy/Caddyfile /root/Caddyfile
+on_server sh -c 'echo "broken {" >> /etc/caddy/Caddyfile'
+must_not_upgrade "does not accept /etc/caddy/Caddyfile"
+
+step "Update: only the full check finds the mistake"
+on_server sh -c 'cp /root/Caddyfile /etc/caddy/Caddyfile; printf "\nhttps://localhost:8443 {\n\ttls /missing.pem /missing.key\n}\n" >> /etc/caddy/Caddyfile'
+must_not_upgrade "nothing was updated"
+on_server cp -p /root/Caddyfile /etc/caddy/Caddyfile
+
+step "Update: the new version does not start, the old one comes back"
+on_server mkdir -p /etc/systemd/system/caddy.service.d
+on_server sh -c 'printf "[Service]\nExecStartPre=/bin/sh -c \"! caddy version | grep -q v'"$version"'\"\n" > /etc/systemd/system/caddy.service.d/test.conf'
+on_server systemctl daemon-reload
+must_not_upgrade "the old version $old is running again"
+on_server rm -r /etc/systemd/system/caddy.service.d
+on_server systemctl daemon-reload
+
+step "Update: works"
+upgrade yes || { cat "$work/out"; fail "the update failed"; }
+cat "$work/out"
+must_run "$version"
+
+step "Update: nothing to do"
+upgrade yes || { cat "$work/out"; fail "the command failed"; }
+grep -q "nothing to do" "$work/out" || fail "expected a note"
 
 printf '\nAll cases passed on %s.\n' "$system"

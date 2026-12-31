@@ -56,6 +56,8 @@ func run(args []string) error {
 		return cmdRollback(rest)
 	case "validate":
 		return cmdValidate(rest)
+	case "caddy-upgrade":
+		return cmdCaddyUpgrade(rest)
 	case "help", "-h", "--help":
 		printUsage()
 		return nil
@@ -234,6 +236,7 @@ Subcommands:
   status      show what's currently running on the target
   rollback    swap current → previous release and restart processes
   validate    parse + validate the YAML without connecting
+  caddy-upgrade  update the Caddy of the server to caddy_server.version, asks first
 
 Flags:
   --config       path to the deploy YAML (default: deploy.yaml)

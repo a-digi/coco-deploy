@@ -162,12 +162,12 @@ func inspectHost(ctx context.Context, t Transport) (host, error) {
 // refused. If Caddy ever changes its key, this needs a new release.
 const signingKeyFingerprint = "65760C51EDEA2017CEA2CA15155B6D79CA56EA34"
 
-// installScript follows https://caddyserver.com/docs/install, plus the
-// check of the key, the exact version and the lock against "apt upgrade".
-// NEEDRESTART_SUSPEND keeps Ubuntu from restarting other services, and
-// an existing Caddyfile stays as it is.
-func installScript(version string) string {
-	return strings.NewReplacer("@VERSION@", version, "@FINGERPRINT@", signingKeyFingerprint).Replace(`
+// addSourceScript adds Caddy's package source, following
+// https://caddyserver.com/docs/install, plus the check of the key.
+// NEEDRESTART_SUSPEND keeps Ubuntu from restarting other services. The
+// script after it sets finished=yes at its end; otherwise everything
+// that was added is removed again.
+var addSourceScript = strings.ReplaceAll(`
 set -eu
 umask 022
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
@@ -177,9 +177,12 @@ key_file=/usr/share/keyrings/caddy-stable-archive-keyring.gpg
 work=$(mktemp -d)
 finished=no
 source_is_new=no
+also_remove=""
 clean_up() {
 	rm -rf "$work"
-	if [ "$finished" = no ] && [ "$source_is_new" = yes ]; then rm -f "$source_file" "$key_file"; fi
+	[ "$finished" = no ] || return 0
+	if [ "$source_is_new" = yes ]; then rm -f "$source_file" "$key_file"; fi
+	if [ -n "$also_remove" ]; then rm -rf "$also_remove"; fi
 }
 trap clean_up EXIT
 
@@ -206,10 +209,16 @@ install -m 644 "$work/key.gpg" "$key_file"
 echo "deb [signed-by=$key_file] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main" > "$source_file"
 chmod 644 "$source_file"
 $apt update
+`, "@FINGERPRINT@", signingKeyFingerprint)
+
+// installScript installs exactly this version and locks it against "apt
+// upgrade". An existing Caddyfile stays as it is.
+func installScript(version string) string {
+	return addSourceScript + strings.ReplaceAll(`
 $apt install -y --no-install-recommends -o Dpkg::Options::=--force-confold "caddy=@VERSION@"
 apt-mark hold caddy
 finished=yes
-`)
+`, "@VERSION@", version)
 }
 
 // shellCommand makes one command out of a script, so that a leading
@@ -222,6 +231,9 @@ func shellCommand(script string) string {
 // itself repeats the whole script and is used only without any output.
 func lastLines(out string, err error) string {
 	out = strings.TrimSpace(out)
+	if out == "" && err == nil {
+		return "no answer"
+	}
 	if out == "" {
 		return err.Error()
 	}
