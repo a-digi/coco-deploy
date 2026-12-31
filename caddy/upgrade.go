@@ -271,11 +271,12 @@ echo "work=$folder"
 }
 
 // runUpgradeScript starts the update as a service of its own, so that it
-// is finished even if the connection breaks in the middle.
+// is finished even if the connection breaks in the middle. Each try has
+// its own name, because older systems keep the name of a failed one.
 func runUpgradeScript(work, version, oldVersion string, probes []probe) string {
 	return `
 work=` + work + `
-systemd-run --quiet --wait --collect --unit=coco-deploy-caddy-upgrade sh -c ` + shellQuote(upgradeScript(work, version, oldVersion, probes)) + `
+systemd-run --quiet --wait --collect --unit="coco-deploy-caddy-upgrade-${work##*.}" sh -c ` + shellQuote(upgradeScript(work, version, oldVersion, probes)) + `
 status=$?
 if [ -e "$work/log" ]; then cat "$work/log"; else echo "result=not started"; fi
 rm -rf "$work"
@@ -292,6 +293,8 @@ func upgradeScript(work, version, oldVersion string, probes []probe) string {
 work=@WORK@
 exec > "$work/log" 2>&1
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+exec 9> /run/coco-deploy-caddy-upgrade.lock
+flock -n 9 || { echo "Another update is running on the server."; echo "result=not started"; exit 1; }
 cat > "$work/sites" <<'END_OF_SITES'
 @SITES@END_OF_SITES
 

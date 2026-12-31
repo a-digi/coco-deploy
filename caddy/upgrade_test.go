@@ -42,7 +42,7 @@ func (u *upgradeTransport) Run(ctx context.Context, cmd string) (string, error) 
 		return u.host, nil
 	case cmd == shellCommand(inspectServiceScript):
 		return u.service, nil
-	case strings.Contains(cmd, "--unit=coco-deploy-caddy-upgrade"):
+	case strings.Contains(cmd, "coco-deploy-caddy-upgrade-"):
 		u.steps = append(u.steps, "update")
 		u.runContextCancelled = ctx.Err() != nil
 		return u.runOut, u.runErr
